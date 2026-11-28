@@ -806,14 +806,20 @@ namespace FarmHoras
 
         private bool QueueGoalRemovalIfReached(uint id)
         {
-            int minutes;
-            if (TryGetSteamMinutes(id, out minutes) && minutes >= SteamPlaytime.TargetMinutes)
+            if (HasReachedSteamGoal(id))
             {
                 pendingGoalRemovals.Add(id);
                 return true;
             }
 
-            return pendingGoalRemovals.Contains(id);
+            pendingGoalRemovals.Remove(id);
+            return false;
+        }
+
+        private bool HasReachedSteamGoal(uint id)
+        {
+            int minutes;
+            return steamAccount != 0 && TryGetSteamMinutes(id, out minutes) && minutes >= SteamPlaytime.TargetMinutes;
         }
 
         private bool TryGetSteamMinutes(uint id, out int minutes)
@@ -879,7 +885,13 @@ namespace FarmHoras
             var cell = row.Cells["action"];
             if (Equals(cell.Value, "Meta"))
             {
-                return;
+                if (HasReachedSteamGoal(id))
+                {
+                    return;
+                }
+
+                UpdateRow(id, "Pronto", TimeSpan.Zero, "Iniciar", TextColor);
+                row.Cells["state"].ToolTipText = string.Empty;
             }
 
             cell.ToolTipText = available && stage != PlaytimeStage.Normal ? GuardMessage(stage) : string.Empty;
@@ -963,7 +975,7 @@ namespace FarmHoras
                     continue;
                 }
 
-                if (!session.Stopping && pendingGoalRemovals.Contains(id))
+                if (!session.Stopping && session.Budget.AccountId == steamAccount && pendingGoalRemovals.Contains(id))
                 {
                     int reported;
                     if (steamAccount == session.Budget.AccountId && TryGetSteamMinutes(id, out reported))
@@ -1060,7 +1072,7 @@ namespace FarmHoras
             var completed = new List<uint>();
             foreach (uint id in pendingGoalRemovals)
             {
-                if (!sessions.ContainsKey(id))
+                if (!sessions.ContainsKey(id) && HasReachedSteamGoal(id))
                 {
                     completed.Add(id);
                 }
@@ -1360,6 +1372,7 @@ namespace FarmHoras
                 else
                 {
                     WriteLog(pair.Key + " | Encerramento sem confirmação. Reserva de tempo preservada.");
+                    pendingGoalRemovals.Remove(pair.Key);
                 }
 
                 pair.Value.Dispose();
