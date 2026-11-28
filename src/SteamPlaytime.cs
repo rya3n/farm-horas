@@ -21,11 +21,13 @@ namespace FarmHoras
         private Dictionary<uint, int> cachedTotals;
         internal uint AccountId { get; private set; }
         internal string ConfigPath { get; private set; }
+        internal string SessionLogPath { get; private set; }
 
         internal Dictionary<uint, int> Read(bool forceRead = false)
         {
             AccountId = 0;
             ConfigPath = null;
+            SessionLogPath = null;
             try
             {
                 using (var client = SteamClient.FindRunning())
@@ -36,6 +38,7 @@ namespace FarmHoras
                     }
 
                     string install = Path.GetDirectoryName(client.MainModule.FileName);
+                    SessionLogPath = Path.Combine(install, "logs", "gameprocess_log.txt");
                     uint account = ResolveAccount(client.Id, install);
 
                     if (account == 0)

@@ -2,6 +2,10 @@
   <img src="assets/capa-pixel.png" alt="Farm Horas em pixel art, com uma torre de ampulheta, hortas e uma estufa à noite" width="1080">
 </p>
 
+<p align="center">
+  <img src="assets/horas-subindo.gif" alt="Animação ilustrativa em loop de um contador pixelado com horas subindo, cercado de brotos e brilhos" width="820">
+</p>
+
 # Farm Horas
 
 Gerencie sessões Steam por AppID no Windows, sem baixar os jogos. Inicie sua lista de uma vez, acompanhe as horas por jogo e use o ajuste fino perto da meta de **3.333 horas**.
@@ -11,12 +15,6 @@ Gerencie sessões Steam por AppID no Windows, sem baixar os jogos. Inicie sua li
   <a href="#como-usar">Como usar</a> ·
   <a href="#proteção-de-horas">Proteção de horas</a>
 </p>
-
-<p align="center">
-  <img src="assets/horas-subindo.gif" alt="Animação ilustrativa em loop de um contador pixelado com horas subindo, cercado de brotos e brilhos" width="820">
-</p>
-
-<p align="center"><sub>Animação ilustrativa do contador, com tempo acelerado.</sub></p>
 
 ## Como usar
 
@@ -29,11 +27,11 @@ Gerencie sessões Steam por AppID no Windows, sem baixar os jogos. Inicie sua li
 
 Use AppIDs de jogos disponíveis na sua conta. O Farm Horas monitora quando o cliente Steam grava seu total no computador e recalcula **Até 3.333 h** e **Até a parada** automaticamente. Há também uma consulta de reserva a cada 15 segundos. A coluna exibe **—** enquanto o total estiver indisponível. A lista de AppIDs e o log ficam em `%LOCALAPPDATA%\FarmHoras`.
 
-Use **Atualizar horas** para reler o total gravado pela Steam e recalcular **Até 3.333 h** e **Até a parada** na hora. O programa informa se encontrou um novo total. A Steam ainda controla quando as horas são registradas no perfil.
+Use **Atualizar horas** para reler o total gravado pela Steam e recalcular **Estimativa**, **Até 3.333 h** e **Até a parada** na hora. O programa informa se encontrou um novo total. A Steam controla quando publica as horas da sessão.
 
 ## Proteção de horas
 
-O programa faz a primeira parada com **30 minutos de margem** antes da meta. Ele preserva o tempo medido localmente entre rodadas e reaberturas. Se não puder ler o total do jogo ou gravar a proteção, ele bloqueia novas sessões. Se o encerramento de uma sessão ficar sem confirmação, a reserva de tempo continua gravada e o jogo fica bloqueado.
+O programa faz a primeira parada com **30 minutos de margem** antes da meta. Ele preserva o tempo medido localmente entre rodadas e reaberturas. Se não puder ler o total do jogo ou gravar a proteção, ele bloqueia novas sessões. Após uma interrupção, a recuperação das reservas é tentada na abertura e ao clicar em **Atualizar horas**. Reservas antigas dependem dos registros de início e encerramento da Steam. O programa mantém o bloqueio quando faltam dados para estimar o tempo com segurança e guarda uma cópia do arquivo local antes da primeira recuperação.
 
 Após a primeira parada, espere a Steam atualizar o total. Quando o botão **Ajuste fino** aparecer na linha do jogo, clique nele para iniciar uma rodada de até **2 minutos**, sem instalar o jogo. As rodadas de ajuste fino são iniciadas pela linha de cada jogo. O Farm Horas relê o total após fechar a sessão e aguarda um valor maior da Steam antes de liberar outra rodada. Quando houver menos de 70 segundos disponíveis até a última margem estimada de **3.332 h 59 min**, a ação fica em **Sem folga**.
 

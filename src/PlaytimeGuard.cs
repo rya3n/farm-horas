@@ -46,11 +46,15 @@ namespace FarmHoras
         {
             internal readonly long EstimateSeconds;
             internal readonly long RequiredSteamMinutes;
+            internal readonly long BaselineSeconds;
+            internal readonly long StartedUtcTicks;
 
-            internal GuardRecord(long estimateSeconds, long requiredSteamMinutes)
+            internal GuardRecord(long estimateSeconds, long requiredSteamMinutes, long baselineSeconds = 0, long startedUtcTicks = 0)
             {
                 EstimateSeconds = estimateSeconds;
                 RequiredSteamMinutes = requiredSteamMinutes;
+                BaselineSeconds = baselineSeconds;
+                StartedUtcTicks = startedUtcTicks;
             }
         }
 
@@ -82,8 +86,84 @@ namespace FarmHoras
             var budget = new PlaytimeBudget(account, key, plan.EstimateSeconds, plan.SessionSeconds,
                 fineAdjustment, steamMinutes, prior.RequiredSteamMinutes);
             // Retain the full reservation if the manager crashes before observing the worker exit.
-            Save(key, new GuardRecord(plan.EstimateSeconds + plan.SessionSeconds + ShutdownSeconds, UnconfirmedExit));
+            Save(key, new GuardRecord(plan.EstimateSeconds + plan.SessionSeconds + ShutdownSeconds, UnconfirmedExit,
+                budget.BaselineSeconds, budget.StartedUtc.Ticks));
             return budget;
+        }
+
+        internal int RecoverInterrupted(uint account, Dictionary<uint, int> totals, string farmLog, string steamLog, DateTime nowUtc)
+        {
+            Load();
+            string backup = path + ".before-recovery";
+            Dictionary<uint, SteamSessionHistory.Session> legacy = null;
+            var updated = new Dictionary<ulong, GuardRecord>(recorded);
+            int recovered = 0;
+            foreach (var entry in recorded)
+            {
+                var record = entry.Value;
+                int minutes;
+                uint appId = (uint)entry.Key;
+                if ((entry.Key >> 32) != account || record.RequiredSteamMinutes != UnconfirmedExit ||
+                    !totals.TryGetValue(appId, out minutes))
+                {
+                    continue;
+                }
+
+                long elapsed;
+                long estimate;
+                if (record.StartedUtcTicks > 0)
+                {
+                    var started = new DateTime(record.StartedUtcTicks, DateTimeKind.Utc);
+                    if (started > nowUtc)
+                    {
+                        continue;
+                    }
+
+                    long reservedSession = Math.Max(0, record.EstimateSeconds - record.BaselineSeconds - ShutdownSeconds);
+                    elapsed = Math.Min((long)Math.Ceiling((nowUtc - started).TotalSeconds), reservedSession);
+                    estimate = record.BaselineSeconds + elapsed + ShutdownSeconds;
+                }
+                else
+                {
+                    if (legacy == null)
+                    {
+                        string original = File.Exists(backup) ? backup : path;
+                        legacy = SteamSessionHistory.Read(account, farmLog, steamLog, File.GetLastWriteTimeUtc(original));
+                    }
+
+                    SteamSessionHistory.Session session;
+                    if (!legacy.TryGetValue(appId, out session) || session.EndUtc > nowUtc)
+                    {
+                        continue;
+                    }
+
+                    elapsed = (long)Math.Ceiling((session.EndUtc - session.StartUtc).TotalSeconds) + 2;
+                    long unused = (long)Math.Floor((session.DeadlineUtc - session.EndUtc).TotalSeconds) - 1;
+                    if (unused < 0 || unused >= record.EstimateSeconds)
+                    {
+                        continue;
+                    }
+
+                    estimate = record.EstimateSeconds - unused;
+                }
+
+                // Steam may still be publishing the previous session. Keep an upper bound on uncredited time.
+                estimate = Math.Max(Math.Min(estimate, record.EstimateSeconds), (long)minutes * 60 + 60 + elapsed + ShutdownSeconds);
+                updated[entry.Key] = new GuardRecord(estimate, (long)minutes + 1);
+                recovered++;
+            }
+
+            if (recovered > 0)
+            {
+                if (!File.Exists(backup))
+                {
+                    DateTime originalWriteUtc = File.GetLastWriteTimeUtc(path);
+                    File.Copy(path, backup);
+                    File.SetLastWriteTimeUtc(backup, originalWriteUtc);
+                }
+                Save(updated);
+            }
+            return recovered;
         }
 
         internal bool TryGetPlan(uint account, uint appId, int steamMinutes, out PlaytimePlan plan)
@@ -190,15 +270,20 @@ namespace FarmHoras
                     ulong key;
                     long total;
                     long required = 0;
-                    if ((parts.Length != 2 && parts.Length != 3) ||
+                    long baseline = 0;
+                    long started = 0;
+                    if ((parts.Length != 2 && parts.Length != 3 && parts.Length != 5) ||
                         !ulong.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out key) || (key >> 32) == 0 || (uint)key == 0 ||
                         !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out total) || values.ContainsKey(key) ||
-                        (parts.Length == 3 && (!long.TryParse(parts[2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out required) || required < UnconfirmedExit)))
+                        (parts.Length >= 3 && (!long.TryParse(parts[2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out required) || required < UnconfirmedExit)) ||
+                        (parts.Length == 5 && (required != UnconfirmedExit ||
+                            !long.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out baseline) || baseline > total ||
+                            !long.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out started) || started <= 0 || started > DateTime.MaxValue.Ticks)))
                     {
                         throw new InvalidDataException("O arquivo de proteção de horas está inválido.");
                     }
 
-                    values.Add(key, new GuardRecord(total, parts.Length == 2 ? MinutesExpectedFromEstimate(total) : required));
+                    values.Add(key, new GuardRecord(total, parts.Length == 2 ? MinutesExpectedFromEstimate(total) : required, baseline, started));
                 }
             }
             recorded = values;
@@ -208,7 +293,11 @@ namespace FarmHoras
         {
             var updated = new Dictionary<ulong, GuardRecord>(recorded);
             updated[key] = record;
+            Save(updated);
+        }
 
+        private void Save(Dictionary<ulong, GuardRecord> updated)
+        {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temporary = path + ".tmp";
             using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -217,8 +306,14 @@ namespace FarmHoras
                 {
                     foreach (var pair in updated)
                     {
-                        writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2}",
+                        writer.Write(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2}",
                             pair.Key, pair.Value.EstimateSeconds, pair.Value.RequiredSteamMinutes));
+                        if (pair.Value.StartedUtcTicks > 0)
+                        {
+                            writer.Write(string.Format(CultureInfo.InvariantCulture, " {0} {1}",
+                                pair.Value.BaselineSeconds, pair.Value.StartedUtcTicks));
+                        }
+                        writer.WriteLine();
                     }
                 }
                 stream.Flush(true);
@@ -252,6 +347,7 @@ namespace FarmHoras
         internal long PreviousSteamRequirement { get; private set; }
         internal long BaselineSeconds { get; private set; }
         internal int LimitSeconds { get { return IsFineAdjustment ? PlaytimeGuard.FineLimitSeconds : PlaytimeGuard.SafeLimitSeconds; } }
+        internal DateTime StartedUtc { get { return started; } }
         internal DateTime DeadlineUtc { get { return started.AddSeconds(seconds); } }
         internal long DeadlineTimestamp { get { return startedTimestamp + seconds * Stopwatch.Frequency; } }
         internal long SecondsUntilDeadline

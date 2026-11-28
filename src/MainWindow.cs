@@ -51,6 +51,7 @@ namespace FarmHoras
         private DateTime nextGoalSave;
         private Dictionary<uint, int> steamTotals;
         private uint steamAccount;
+        private uint recoveryCheckedAccount;
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -681,7 +682,7 @@ namespace FarmHoras
                 return;
             }
 
-            if (!RefreshSteamTotals(forceRead: true, preserveLastReading: true))
+            if (!RefreshSteamTotals(forceRead: true, preserveLastReading: true, retryRecovery: true))
             {
                 ShowFeedback("A leitura da Steam está indisponível agora. Tente novamente.", true);
                 return;
@@ -721,7 +722,7 @@ namespace FarmHoras
             RefreshSessions();
         }
 
-        private bool RefreshSteamTotals(bool forceRead = false, bool preserveLastReading = false)
+        private bool RefreshSteamTotals(bool forceRead = false, bool preserveLastReading = false, bool retryRecovery = false)
         {
             var totals = steamRunning ? steamPlaytime.Read(forceRead) : null;
             string path = steamRunning ? steamPlaytime.ConfigPath : null;
@@ -739,6 +740,7 @@ namespace FarmHoras
             nextTotalCheck = DateTime.UtcNow.AddSeconds(15);
             steamTotals = totals;
             steamAccount = steamTotals == null ? 0 : steamPlaytime.AccountId;
+            RecoverInterruptedSessions(retryRecovery);
             foreach (var pair in rows)
             {
                 UpdateTotalCell(pair.Key, pair.Value);
@@ -748,6 +750,58 @@ namespace FarmHoras
                 QueueGoalRemovalIfReached(pair.Key);
             }
             return totals != null;
+        }
+
+        private void RecoverInterruptedSessions(bool retry)
+        {
+            if (steamAccount == 0 || (!retry && steamAccount == recoveryCheckedAccount) || sessions.Count > 0)
+            {
+                return;
+            }
+
+            try
+            {
+                using (var current = Process.GetCurrentProcess())
+                {
+                    bool otherWorker = false;
+                    foreach (var process in Process.GetProcessesByName(current.ProcessName))
+                    {
+                        using (process)
+                        {
+                            otherWorker |= process.Id != current.Id && !process.HasExited;
+                        }
+                    }
+                    if (otherWorker)
+                    {
+                        return;
+                    }
+                }
+
+                int recovered = playtimeGuard.RecoverInterrupted(steamAccount, steamTotals, logPath, steamPlaytime.SessionLogPath, DateTime.UtcNow);
+                recoveryCheckedAccount = steamAccount;
+                if (recovered > 0)
+                {
+                    string message = recovered == 1 ? "1 sessão anterior recuperada." : recovered + " sessões anteriores recuperadas.";
+                    WriteLog(message);
+                    ShowFeedback(message, false);
+                }
+            }
+            catch (IOException exception)
+            {
+                ReportFileFailure("Não foi possível recuperar as sessões anteriores.", exception);
+            }
+            catch (InvalidDataException exception)
+            {
+                ReportFileFailure("Não foi possível recuperar as sessões anteriores.", exception);
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                ReportFileFailure("Não foi possível recuperar as sessões anteriores.", exception);
+            }
+            catch (Win32Exception exception)
+            {
+                ReportFileFailure("Não foi possível conferir se há sessões anteriores abertas.", exception);
+            }
         }
 
         private bool QueueGoalRemovalIfReached(uint id)
@@ -831,6 +885,10 @@ namespace FarmHoras
             cell.ToolTipText = available && stage != PlaytimeStage.Normal ? GuardMessage(stage) : string.Empty;
             if (!available || stage == PlaytimeStage.Normal)
             {
+                if (available && Equals(cell.Value, "Bloqueado") && Equals(row.Cells["state"].Value, "Protegido"))
+                {
+                    UpdateRow(id, "Pronto", TimeSpan.Zero, "Iniciar", TextColor);
+                }
                 cell.Value = "Iniciar";
             }
             else if (stage == PlaytimeStage.FineAdjustment)
